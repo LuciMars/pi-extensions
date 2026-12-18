@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- ACP `agy-usage` footer and `turn-usage` logs now capture exact `PromptResponse.usage` (`cacheRead`) on `message_end`, supersede mid-turn synthetic/empty `toolUse` entries from the same prompt, preserve the per-session accumulator across turns (resetting on `session_start`, `session_compact`, and `session_shutdown` instead of `agent_end`), and show `cache —` until a cache read is observed rather than always displaying `cache 0%`. [extensions/index.ts](extensions/index.ts), [tests/acp-usage-status.test.ts](tests/acp-usage-status.test.ts).
+
 ## [1.23.6] - 2026-12-17
 
 ### Fixed

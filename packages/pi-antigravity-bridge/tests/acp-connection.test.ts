@@ -160,6 +160,47 @@ test("native ACP home survives until the agy process exits", async () => {
 	}
 });
 
+test("stable keepOnExit ACP home survives recycle exit and cleans up on releaseHomeOnExit", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-acp-home-stable-"));
+	const processDir = path.join(dir, "staging");
+	fs.mkdirSync(path.join(dir, ".gemini", "config"), { recursive: true });
+	let notifyExit1!: () => void;
+	const exited1 = new Promise<void>((resolve) => { notifyExit1 = resolve; });
+	let notifyExit2!: () => void;
+	const exited2 = new Promise<void>((resolve) => { notifyExit2 = resolve; });
+	const makeConn = (onExit: () => void) => new AcpConnection({
+		cwd: dir,
+		bin: process.execPath,
+		binArgs: [fileURLToPath(new URL("./helpers/fake-acp-server.mjs", import.meta.url))],
+		isolateHome: { geminiHome: path.join(dir, ".gemini"), parentDir: processDir, stable: true, keepOnExit: true },
+		log: () => {},
+		onUpdate: () => {},
+		onExit,
+	});
+	const conn1 = makeConn(notifyExit1);
+	const conn2 = makeConn(notifyExit2);
+	try {
+		await conn1.start();
+		const home1 = conn1.stagedHome;
+		assert.equal(home1, path.join(processDir, `acp-home-${process.pid}`));
+		conn1.kill();
+		// Respawn immediately while conn1 is exiting (recycle race).
+		await conn2.start();
+		assert.equal(conn2.stagedHome, home1);
+		await exited1;
+		// conn1 exiting must NOT delete conn2's live staged home.
+		assert.equal(fs.existsSync(home1!), true);
+		conn2.releaseHomeOnExit();
+		conn2.kill();
+		await exited2;
+		assert.equal(fs.existsSync(home1!), false);
+	} finally {
+		conn1.kill();
+		conn2.kill();
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 describe("acp connection errors", () => {
 	test("auth errors point at the shared agy CLI sign-in", () => {
 		const translated = translateError("session/prompt", new JsonRpcResponseError({ code: -32000, message: "Authentication required" }));

@@ -304,6 +304,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			try {
 				streamHome.path = stageAgyHome({
 					prefix: "agy-home",
+					stable: true,
 					ownBridge: mcpHandle
 						? { pid: process.pid, port: mcpHandle.port, token: mcpHandle.token, tokenHeader: TOKEN_HEADER }
 						: undefined,

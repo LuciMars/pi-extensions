@@ -257,3 +257,49 @@ test("writeOwnBridgeEntry adds the own entry to an already-staged bridgeless hom
 		fs.rmSync(home, { recursive: true, force: true });
 	}
 });
+
+test("stable staged home reuses a deterministic per-pid path and refreshes in place", () => {
+	const { geminiHome, parentDir } = fixture();
+	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), JSON.stringify({
+		mcpServers: { first: { serverUrl: "https://one.test/mcp" } },
+	}));
+	const first = stageAgyHome({ geminiHome, parentDir, stable: true });
+	assert.equal(path.basename(first), `acp-home-${process.pid}`);
+	// Simulate stale hooks.json written by a previous gate-enabled spawn.
+	fs.writeFileSync(path.join(first, "config", "hooks.json"), '{"stale":true}');
+	// Simulate updated global MCP config and GEMINI.md before a recycle.
+	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), JSON.stringify({
+		mcpServers: { second: { serverUrl: "https://two.test/mcp" } },
+	}));
+	fs.writeFileSync(path.join(geminiHome, "GEMINI.md"), "updated instructions\n");
+
+	const second = stageAgyHome({ geminiHome, parentDir, stable: true });
+	assert.equal(second, first);
+	const cfg = JSON.parse(fs.readFileSync(path.join(second, "config", "mcp_config.json"), "utf8")) as { mcpServers: Record<string, unknown> };
+	assert.deepEqual(Object.keys(cfg.mcpServers), ["second"]);
+	assert.equal(fs.readFileSync(path.join(second, "GEMINI.md"), "utf8"), "updated instructions\n");
+	assert.equal(fs.existsSync(path.join(second, "config", "hooks.json")), false);
+
+	removeStagedAgyHome(second);
+	assert.equal(fs.existsSync(second), false);
+});
+
+test("stale stable homes without random suffix are swept by owning pid", () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-home-stable-sweep-"));
+	try {
+		const names = [
+			"acp-home-4194303",
+			"agy-home-4194304",
+			`acp-home-${process.pid}`,
+			`agy-home-${process.pid}`,
+		];
+		for (const name of names) fs.mkdirSync(path.join(root, name));
+		sweepStagedAgyHomes(root, (pid) => pid === process.pid);
+		assert.equal(fs.existsSync(path.join(root, "acp-home-4194303")), false);
+		assert.equal(fs.existsSync(path.join(root, "agy-home-4194304")), false);
+		assert.equal(fs.existsSync(path.join(root, `acp-home-${process.pid}`)), true);
+		assert.equal(fs.existsSync(path.join(root, `agy-home-${process.pid}`)), true);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});

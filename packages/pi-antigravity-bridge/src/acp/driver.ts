@@ -26,6 +26,7 @@ import type { AcpPermissionHandler } from "./connection.js";
 import { JsonRpcTimeoutError } from "./jsonrpc.js";
 import { KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, type AcpEditDiff } from "./events.js";
 import { redactText } from "../redact.js";
+import { removeStagedAgyHome } from "./home.js";
 import { estimateTokens, synthesizeUsage } from "./usage-estimate.js";
 import {
 	effectiveIdleTimeoutMs,
@@ -172,6 +173,7 @@ export class AcpDriver implements TurnDriver {
 	#serverVersion: string | undefined;
 	#lastSessionId: string | undefined;
 	#agentInfo: { name?: string; title?: string } | undefined;
+	#stagedHome: string | undefined;
 
 	constructor(opts: AcpDriverOptions) {
 		this.#opts = opts;
@@ -719,7 +721,7 @@ export class AcpDriver implements TurnDriver {
 		const conn = new AcpConnection({
 			bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin,
 			binArgs: lean ? [...(binArgs ?? []), "--agent", lean.name] : binArgs,
-			isolateHome: this.#opts.isolateHome,
+			isolateHome: this.#opts.isolateHome ? { stable: true, keepOnExit: true } : false,
 			leanAgent: lean,
 			extraEnv: this.#opts.extraEnv,
 			cwd: request.cwd,
@@ -746,6 +748,7 @@ export class AcpDriver implements TurnDriver {
 		return conn
 			.start()
 			.then(() => {
+				if (conn.stagedHome) this.#stagedHome = conn.stagedHome;
 				this.#serverVersion = conn.serverVersion();
 				const info = conn.agentInfo as { name?: unknown; title?: unknown } | undefined;
 				this.#agentInfo = {
@@ -1102,6 +1105,14 @@ export class AcpDriver implements TurnDriver {
 			});
 		}
 		this.#conn?.abortAll(`driver ${reason}`);
+		if (reason === "shutdown") {
+			if (this.#conn) {
+				this.#conn.releaseHomeOnExit();
+			} else if (this.#stagedHome) {
+				removeStagedAgyHome(this.#stagedHome);
+			}
+			this.#stagedHome = undefined;
+		}
 		this.#conn?.kill();
 		this.#conn = undefined;
 		this.#state = "dead";

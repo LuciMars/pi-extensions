@@ -52,7 +52,7 @@ export interface AcpConnectionOptions {
 	bin: string;
 	binArgs?: string[];
 	/** Native agy only: filter per-pid bridges out of inherited global MCP. */
-	isolateHome?: boolean | { geminiHome?: string; parentDir?: string };
+	isolateHome?: boolean | { geminiHome?: string; parentDir?: string; stable?: boolean; keepOnExit?: boolean };
 	/** Lean agent mode: stage this agent file into the isolated home and run
 	 *  agy with `--agent <name>`. Undefined = off (the default agent). The
 	 *  file must exist before spawn (an unknown --agent makes session/new
@@ -128,6 +128,7 @@ export class AcpConnection {
 	#rpc: JsonRpcSession | undefined;
 	#stderrTail = "";
 	#stagedHome: string | undefined;
+	#keepStagedHome = false;
 	#usageSeen = false;
 	/** Set ONLY by a parsed PromptResponse.usage; this gates estimate
 	 *  suppression. #usageSeen stays diagnostic: any usage-shaped frame trips
@@ -198,7 +199,9 @@ export class AcpConnection {
 			throw new Error("lean agent mode requires an isolated home (isolateHome)");
 		}
 		if (this.#opts.isolateHome) {
-			this.#stagedHome = stageAgyHome(typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {});
+			const isoOpts = typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {};
+			this.#keepStagedHome = isoOpts.keepOnExit === true;
+			this.#stagedHome = stageAgyHome(isoOpts);
 			// Deliver this session's approval gate group into the staged home:
 			// the ACP server honors hooks from config/hooks.json there (issue
 			// #18). No-op when the gate is off. A merge failure must not leak
@@ -613,8 +616,16 @@ export class AcpConnection {
 		this.#opts.onExit({ code, signal, stderrTail: redactText(this.#stderrTail) });
 	}
 
+	get stagedHome(): string | undefined {
+		return this.#stagedHome;
+	}
+
+	releaseHomeOnExit(): void {
+		this.#keepStagedHome = false;
+	}
+
 	#releaseHome(): void {
-		if (this.#stagedHome) removeStagedAgyHome(this.#stagedHome);
+		if (this.#stagedHome && !this.#keepStagedHome) removeStagedAgyHome(this.#stagedHome);
 		this.#stagedHome = undefined;
 	}
 }

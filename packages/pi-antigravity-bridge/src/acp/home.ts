@@ -11,6 +11,13 @@ function record(value: unknown, label: string): Record<string, unknown> {
 }
 
 function linkDirectory(source: string, target: string): void {
+	try {
+		const stat = fs.lstatSync(target);
+		if (stat.isSymbolicLink() && fs.readlinkSync(target) === source) return;
+		fs.rmSync(target, { recursive: true, force: true });
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+	}
 	fs.symlinkSync(source, target, "junction");
 }
 
@@ -27,6 +34,12 @@ export interface StageAgyHomeOptions {
 	/** Dir-name prefix: "acp-home" (ACP engine, default) or "agy-home"
 	 *  (stream-json). The sweep accepts both. */
 	prefix?: string;
+	/** Reuse a deterministic per-pid directory (`<prefix>-<pid>`) instead of a
+	 *  random mkdtemp suffix. agy embeds `--gemini-dir` verbatim in its system
+	 *  prompt (<skills> and <user_information>), so keeping the path stable
+	 *  across process recycles preserves Gemini's prefix-based prompt cache on
+	 *  session/load. */
+	stable?: boolean;
 	/** This session's bridge entry, written ENABLED straight into the staged
 	 *  config (issue #14). Never ride the suppression marker here: the marker
 	 *  hides bridges from an agy reading the GLOBAL config, and a private-home
@@ -72,20 +85,29 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 	const parentDir = opts.parentDir ?? agyHomeStagingDir();
 	const prefix = opts.prefix ?? "acp-home";
 	fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
-	const staged = fs.mkdtempSync(path.join(parentDir, `${prefix}-${process.pid}-`));
+	const stable = opts.stable === true;
+	const staged = stable
+		? path.join(parentDir, `${prefix}-${process.pid}`)
+		: fs.mkdtempSync(path.join(parentDir, `${prefix}-${process.pid}-`));
+	const existed = stable && fs.existsSync(staged);
 	try {
-		fs.mkdirSync(path.join(staged, "config"), { mode: 0o700 });
-		fs.writeFileSync(path.join(staged, "config", "mcp_config.json"), JSON.stringify({ ...config, mcpServers: filtered }), { mode: 0o600 });
+		const stagedConfigDir = path.join(staged, "config");
+		fs.mkdirSync(stagedConfigDir, { recursive: true, mode: 0o700 });
+		const mcpPath = path.join(stagedConfigDir, "mcp_config.json");
+		const mcpTmp = `${mcpPath}.tmp-${process.pid}`;
+		fs.writeFileSync(mcpTmp, JSON.stringify({ ...config, mcpServers: filtered }), { mode: 0o600 });
+		fs.renameSync(mcpTmp, mcpPath);
 
 		const appData = path.join(geminiHome, "antigravity-cli");
 		if (fs.existsSync(appData)) linkDirectory(appData, path.join(staged, "antigravity-cli"));
 		const instructions = path.join(geminiHome, "GEMINI.md");
 		if (fs.existsSync(instructions)) fs.copyFileSync(instructions, path.join(staged, "GEMINI.md"));
+		const stagedConfigNames = new Set<string>(["mcp_config.json"]);
 		if (fs.existsSync(globalConfigDir)) {
 			for (const entry of fs.readdirSync(globalConfigDir, { withFileTypes: true })) {
 				if (entry.name === "mcp_config.json") continue;
 				const source = path.join(globalConfigDir, entry.name);
-				const target = path.join(staged, "config", entry.name);
+				const target = path.join(stagedConfigDir, entry.name);
 				let stat: fs.Stats | fs.Dirent = entry;
 				if (entry.isSymbolicLink()) {
 					try {
@@ -95,13 +117,21 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 						throw err;
 					}
 				}
+				stagedConfigNames.add(entry.name);
 				if (stat.isDirectory()) linkDirectory(source, target);
 				else if (stat.isFile()) fs.copyFileSync(source, target);
 			}
 		}
+		if (existed) {
+			for (const entry of fs.readdirSync(stagedConfigDir)) {
+				if (!stagedConfigNames.has(entry)) {
+					fs.rmSync(path.join(stagedConfigDir, entry), { recursive: true, force: true });
+				}
+			}
+		}
 		return staged;
 	} catch (err) {
-		fs.rmSync(staged, { recursive: true, force: true });
+		if (!existed) fs.rmSync(staged, { recursive: true, force: true });
 		throw err;
 	}
 }
@@ -118,7 +148,7 @@ export function sweepStagedAgyHomes(baseDir: string = agyHomeStagingDir(), alive
 		return;
 	}
 	for (const name of entries) {
-		const match = /^(?:acp|agy)-home-(\d+)-/.exec(name);
+		const match = /^(?:acp|agy)-home-(\d+)(?:-|$)/.exec(name);
 		if (!match) continue;
 		const pid = Number(match[1]);
 		if (pid === process.pid || alive(pid)) continue;
